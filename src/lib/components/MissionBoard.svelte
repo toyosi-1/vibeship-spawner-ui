@@ -13,7 +13,9 @@
 	import type { PipelineMetadata } from '$lib/stores/pipelines.svelte';
 	import { completionEvidenceTooltipForDisplay } from '$lib/services/completion-evidence-display';
 	import {
+		activeMissionBoardColumnLabel,
 		canRunCreatorMissionBoardCard,
+		canShowMissionBoardProjectActions,
 		canValidateCreatorMissionBoardCard,
 		canvasHrefForMissionControlEntry,
 		collapseRepeatedTerminalMissionCards,
@@ -21,6 +23,7 @@
 		getMissionBoardWorkBreakdown,
 		mergeMissionBoardCards,
 		summarizeCompletionEvidenceForBoard,
+		terminalMissionBoardColumnLabel,
 		type MissionBoardCard as BoardCard
 	} from '$lib/services/mission-board-cards';
 	import {
@@ -34,6 +37,7 @@
 	let activeTab = $state<Tab>('board');
 
 	type CardStatus = BoardCard['status'];
+	type MissionStatusFilter = 'all' | 'needs_attention' | 'paused' | 'completed';
 
 	let missions = $state<Mission[]>([]);
 	let loading = $state(false);
@@ -373,14 +377,25 @@
 
 	let searchQuery = $state('');
 	let searchFocused = $state(false);
+	let statusFilter = $state<MissionStatusFilter>('all');
 	let showAllCompleted = $state(false);
 	const completedPreviewLimit = 12;
+	const statusFilters: Array<{ id: MissionStatusFilter; label: string }> = [
+		{ id: 'all', label: 'All' },
+		{ id: 'needs_attention', label: 'Needs review' },
+		{ id: 'paused', label: 'Paused' },
+		{ id: 'completed', label: 'Complete' }
+	];
 
 	const filteredCards = $derived(() => {
 		const q = searchQuery.trim().toLowerCase();
 		return cards().filter((c) => {
-			if (!q) return true;
-			return c.name.toLowerCase().includes(q) || (c.summary ?? '').toLowerCase().includes(q);
+			const matchesSearch = !q || c.name.toLowerCase().includes(q) || (c.summary ?? '').toLowerCase().includes(q);
+			if (!matchesSearch) return false;
+			if (statusFilter === 'needs_attention') return c.status === 'failed' || c.completionEvidence?.state === 'incomplete';
+			if (statusFilter === 'paused') return c.status === 'paused';
+			if (statusFilter === 'completed') return c.status === 'completed';
+			return true;
 		});
 	});
 
@@ -443,7 +458,7 @@
 		const counts = getMissionBoardWorkBreakdown(card).build;
 		if (!counts || counts.total <= 0) {
 			if (card.status === 'completed') return 100;
-			if (card.status === 'running') return 48;
+			if (card.status === 'running') return 0;
 			return 0;
 		}
 		return Math.round(((counts.completed + counts.failed + counts.cancelled) / counts.total) * 100);
@@ -537,12 +552,23 @@
 
 	function hasCardActions(card: BoardCard): boolean {
 		return Boolean(
-			card.projectLineage?.previewUrl ||
-			card.projectLineage?.projectPath ||
+			canShowMissionBoardProjectActions(card) ||
 			canRunCreatorMissionBoardCard(card) ||
 			canValidateCreatorMissionBoardCard(card) ||
-			card.source === 'mcp'
+			card.source === 'mcp' ||
+			card.status === 'paused' ||
+			card.status === 'failed'
 		);
+	}
+
+	function hasRecoveryActions(card: BoardCard): boolean {
+		return card.status === 'paused' || card.status === 'failed';
+	}
+
+	function statusFilterClass(filter: MissionStatusFilter): string {
+		return statusFilter === filter
+			? 'border-accent-primary/55 bg-accent-primary/15 text-accent-primary'
+			: 'border-surface-border bg-bg-secondary text-text-tertiary hover:border-accent-primary/40 hover:text-text-primary';
 	}
 
 	function columnDot(title: string): string {
@@ -795,6 +821,19 @@
 					<span class="font-mono text-xs text-text-tertiary">{filteredCards().length}/{cards().length}</span>
 				{/if}
 
+				<div class="hidden items-center gap-1 xl:flex">
+					{#each statusFilters as filter}
+						<button
+							type="button"
+							onclick={() => (statusFilter = filter.id)}
+							class="rounded-md border px-2.5 py-1.5 font-mono text-[10px] transition-all {statusFilterClass(filter.id)}"
+							aria-pressed={statusFilter === filter.id}
+						>
+							{filter.label}
+						</button>
+					{/each}
+				</div>
+
 				<button
 					onclick={() => {
 						if (quickAddOpen) resetQuickAdd();
@@ -964,11 +1003,11 @@
 				<p class="font-mono text-xs text-text-tertiary">{error}</p>
 			</div>
 		{:else}
-			<div class="grid md:grid-cols-3 gap-5">
+			<div class="grid gap-5 md:grid-cols-3 xl:grid-cols-[minmax(16rem,0.78fr)_minmax(18rem,1fr)_minmax(24rem,1.35fr)]">
 				{#each [
 					{ title: 'To do', items: toDo, empty: 'No pending missions' },
-					{ title: 'In progress', items: inProgress, empty: 'Nothing running' },
-					{ title: 'Completed', items: visibleDone, count: done.length, empty: 'No history yet' }
+					{ title: activeMissionBoardColumnLabel(), items: inProgress, empty: 'No active missions' },
+					{ title: terminalMissionBoardColumnLabel(), items: visibleDone, count: done.length, empty: 'No history yet' }
 				] as col}
 					<section class="flex flex-col min-h-[320px]">
 						<div class="sticky top-0 z-10 flex items-center justify-between gap-2 px-1 py-4 mb-1 bg-bg-primary/90 backdrop-blur-sm border-b border-surface-border">
@@ -1073,7 +1112,7 @@
 									{/if}
 
 									<div class:hidden={!hasActions} class="flex flex-wrap items-center gap-2 border-t border-surface-border/40 bg-bg-primary/25 px-4 py-2">
-										{#if c.projectLineage?.previewUrl}
+										{#if canShowMissionBoardProjectActions(c) && c.projectLineage?.previewUrl}
 											<a
 												href={c.projectLineage.previewUrl}
 												onclick={(event) => event.stopPropagation()}
@@ -1084,7 +1123,7 @@
 												Preview
 											</a>
 										{/if}
-										{#if c.projectLineage?.projectPath}
+										{#if canShowMissionBoardProjectActions(c) && c.projectLineage?.projectPath}
 											<button
 												onclick={() => handleImprove(c)}
 												class="inline-flex items-center justify-center gap-1.5 rounded-sm border border-surface-border px-2.5 py-1 font-mono text-[10px] text-text-secondary transition-all hover:border-accent-primary/50 hover:text-accent-primary"
@@ -1115,6 +1154,37 @@
 												<Icon name={creatorValidateMissionId === c.id ? 'loader' : 'check-circle'} size={10} />
 												{creatorValidateMissionId === c.id ? 'Validating' : 'Validate'}
 											</button>
+										{/if}
+										{#if hasRecoveryActions(c)}
+											{#if actionLinks.canvasHref}
+												<a
+													href={actionLinks.canvasHref}
+													data-sveltekit-reload
+													class="inline-flex items-center justify-center gap-1.5 rounded-sm border border-surface-border px-2.5 py-1 font-mono text-[10px] text-text-secondary transition-all hover:border-iris/70 hover:text-iris"
+													title="Open this mission on the Canvas"
+												>
+													<Icon name="box" size={10} />
+													Open canvas
+												</a>
+											{/if}
+											<a
+												href={actionLinks.traceHref}
+												class="inline-flex items-center justify-center gap-1.5 rounded-sm border border-surface-border px-2.5 py-1 font-mono text-[10px] text-text-secondary transition-all hover:border-accent-primary/50 hover:text-accent-primary"
+												title="Open trace evidence for this mission"
+											>
+												<Icon name="scan" size={10} />
+												Trace
+											</a>
+											{#if actionLinks.resultHref}
+												<a
+													href={actionLinks.resultHref}
+													class="inline-flex items-center justify-center gap-1.5 rounded-sm border border-status-error/30 px-2.5 py-1 font-mono text-[10px] text-status-error transition-all hover:bg-status-error hover:text-bg-primary"
+												title="Inspect the latest failure result"
+											>
+												<Icon name="alert-circle" size={10} />
+												Failure
+											</a>
+											{/if}
 										{/if}
 										{#if c.source === 'mcp' && (c.status === 'ready' || c.status === 'draft')}
 											<button
@@ -1150,20 +1220,20 @@
 									<p class="font-mono text-[11px] text-text-faint">{col.empty}</p>
 								</div>
 							{/each}
-							{#if col.title === 'Completed' && hiddenDoneCount > 0}
+							{#if col.title === terminalMissionBoardColumnLabel() && hiddenDoneCount > 0}
 								<div class="rounded-lg border border-dashed border-surface-border/80 bg-bg-secondary/35 px-4 py-3 text-center">
 									<p class="font-mono text-[11px] leading-relaxed text-text-tertiary">
-										Showing latest {visibleDone.length} of {done.length}. Use search or open a mission for older details.
+										Showing latest {visibleDone.length} of {done.length} history entries. Use search or open a mission for older details.
 									</p>
 									<button
 										class="mt-2 inline-flex items-center justify-center rounded-sm border border-surface-border px-2.5 py-1 font-mono text-[10px] text-text-secondary transition-all hover:border-accent-primary/50 hover:text-accent-primary"
 										onclick={() => showAllCompleted = true}
 									>
-										Show all completed
+										Show all history
 									</button>
 								</div>
 							{/if}
-							{#if col.title === 'Completed' && showAllCompleted && !searchQuery.trim() && done.length > completedPreviewLimit}
+							{#if col.title === terminalMissionBoardColumnLabel() && showAllCompleted && !searchQuery.trim() && done.length > completedPreviewLimit}
 								<button
 									class="w-full rounded-lg border border-surface-border/70 bg-bg-secondary/35 px-4 py-2 font-mono text-[10px] text-text-secondary transition-all hover:border-accent-primary/50 hover:text-accent-primary"
 									onclick={() => showAllCompleted = false}

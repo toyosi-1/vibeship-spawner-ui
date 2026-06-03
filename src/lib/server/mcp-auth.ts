@@ -32,7 +32,12 @@ function getCookieValue(cookieHeader: string | null, cookieName: string | undefi
 		const [rawName, ...rawValue] = pair.trim().split('=');
 		if (rawName === cookieName) {
 			const value = rawValue.join('=').trim();
-			return value.length > 0 ? decodeURIComponent(value) : null;
+			if (value.length === 0) return null;
+			try {
+				return decodeURIComponent(value);
+			} catch {
+				return value;
+			}
 		}
 	}
 
@@ -124,7 +129,6 @@ function isOriginAllowed(event: RequestEvent, allowedOriginsEnvVar?: string): bo
 			return false;
 		}
 	}
-	if (allowedOrigins.length === 0) return true;
 	if (allowedOrigins.includes('*')) {
 		return (env.SPAWNER_ALLOW_WILDCARD_ORIGINS as string | undefined)?.trim() === '1';
 	}
